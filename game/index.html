@@ -37,7 +37,7 @@ const MISSIONS=[
   map:['..f....f...','..f.~~..h..','.h..~~.f...','....==...r.','..f.==..f..','.r..~~....s','....~~.f...','..h....f...'],
   foes:[['husk',8,1],['husk',9,3],['spitter',10,2],['husk',8,5],['brute',9,6],['spitter',10,5]]},
  {name:'Mission 2 · Reedbed Ambush',goal:'Defeat the husk host (7 foes) — wraiths flank!',
-  map:['.f.f....f..','.f...rr....','..h.f....h.','f....~~....','....f~~.f..','.r....==...','..f.h.==.s.','....f......'],
+  map:['.f.f....f..','.f...rr....','..h.f....h.','f....~~....','....f~~.f..','......==...','..f.h.==.s.','....f......'],
   foes:[['wraith',8,0],['husk',9,2],['spitter',10,1],['brute',8,4],['wraith',9,6],['husk',10,5],['spitter',10,7]]},
  {name:'Mission 3 · The Tide Tyrant',goal:'Slay the Tide Tyrant and its guard',
   map:['..f..s..f..','.h..rrr..h.','....r.r....','..f.....f..','.~~..h..~~.','..~~...~~..','..f..=..f..','.....=.....'],
@@ -69,7 +69,7 @@ function startMission(mi,keepHp){
   sel:null,reach:new Map(),targets:[],forecast:null,skillArm:false,cursor:{x:1,y:3},
   log:['The tide is out. The causeway is ours to hold.','Click a warden — blue tiles are its move.'],
   parts:[],floats:[],shake:0,over:null,enemyQueue:[],busy:0,banner:'',bannerT:0,hover:null,time:0};
- selectUnit(heroes[1]);}
+ selectUnit(heroes[1]);G.cursor={x:heroes[1].x,y:heroes[1].y};}
 const at=(x,y)=>G.units.find(u=>!u.dead&&u.x===x&&u.y===y);
 const ter=(x,y)=>TER[G.map[y][x]];
 const alive=s=>G.units.filter(u=>!u.dead&&u.side===s);
@@ -100,7 +100,7 @@ function burst(x,y,col,n=16){for(let i=0;i<n;i++)G.parts.push({x:BX+x*T+T/2,y:BY
  vx:(rnd()-.5)*260,vy:-rnd()*220-40,life:.7+rnd()*.5,col,r:2+rnd()*3});}
 function floatText(x,y,txt,col){G.floats.push({x:BX+x*T+T/2,y:BY+y*T+8,txt,col,t:0});}
 function hurt(u,dmg,src){
- u.hp-=dmg;u.flash=1;burst(u.x,u.y,src==='heal'?'#9fe8a8':'#ffd166',dmg>10?24:14);
+ u.hp=src==='heal'?Math.min(u.maxhp,u.hp-dmg):u.hp-dmg;u.flash=1;burst(u.x,u.y,src==='heal'?'#9fe8a8':'#ffd166',dmg>10?24:14);
  floatText(u.x,u.y,(src==='heal'?'+':'−')+Math.abs(dmg),src==='heal'?'#9fe8a8':'#ffe08a');
  if(u.hp<=0){u.hp=0;u.dead=true;burst(u.x,u.y,u.col,34);
   G.log.unshift(u.name+' falls into the marsh.');}
@@ -132,7 +132,7 @@ function refreshTargets(){
   const rmax=G.skillArm&&u.kind==='archer'?4:u.rmax;
   const rmin=G.skillArm&&u.kind==='archer'?2:u.rmin;return d>=rmin&&d<=rmax;});}
 function finishAction(u){u.acted=true;u.moved=true;G.forecast=null;G.skillArm=false;
- G.reach=new Map();G.targets=[];if(u.cd>0)u.cd--;
+ G.reach=new Map();G.targets=[];
  const next=alive('P').find(a=>!a.acted);G.sel=next||null;
  if(next)selectUnit(next);checkEnd();}
 function useSkill(u,target){
@@ -174,7 +174,8 @@ function enemyStep(){
   const r=reach(e);let best=null,bs=1e9;
   for(const k of r.keys()){const[x,y]=k.split(',').map(Number);
    const d=Math.abs(x-target.x)+Math.abs(y-target.y);
-   const score=d*10-ter(x,y).def*3-ter(x,y).atk*2;
+   const band=d<e.rmin?(e.rmin-d)*14:d>e.rmax?(d-e.rmax)*10:0;
+   const score=band+d-ter(x,y).def*3-ter(x,y).atk*2;
    if(score<bs){bs=score;best=[x,y];}}
   if(best){e.x=best[0];e.y=best[1];burst(e.x,e.y,'#e8b4a0',7);sfx('move');}}
  const cand=foes.filter(inRange).sort((a,b)=>a.hp-b.hp)[0];
@@ -182,7 +183,8 @@ function enemyStep(){
  e.acted=true;G.busy=.62;checkEnd();}
 function newRound(){
  G.round++;G.phase='player';G.banner='ROUND '+G.round+' — YOUR MOVE';G.bannerT=1.1;
- for(const u of G.units){u.acted=false;u.moved=false;if(u.side==='P')u.guard=0;}
+ for(const u of G.units){u.acted=false;u.moved=false;
+  if(u.side==='P'){u.guard=0;if(u.cd>0)u.cd--;}}
  const first=alive('P')[0];if(first)selectUnit(first);
  G.log.unshift('Round '+G.round+'. The tide turns.');sfx('turn');}
 /* ---------- sound (synthesised, no files) ---------- */
@@ -326,11 +328,12 @@ function drawSidebar(){
  // turn order
  txt('TURN ORDER',x+18,192,13,'#c9a959','left',true);
  const order=G.units.filter(u=>!u.dead).slice().sort((a,b)=>b.spd-a.spd||a.id-b.id);
- order.forEach((u,i)=>{const ox=x+18+i*40;
-  rr(ox,204,36,44,8);ctx.fillStyle=u.side==='P'?'#173f3a':'#47262b';ctx.fill();
+ const chipW=Math.min(36,Math.floor((w-36-(order.length-1)*4)/order.length));
+ order.forEach((u,i)=>{const ox=x+18+i*(chipW+4);
+  rr(ox,204,chipW,44,8);ctx.fillStyle=u.side==='P'?'#173f3a':'#47262b';ctx.fill();
   ctx.strokeStyle=G.sel===u?'#ffe08a':'#5a6b75';ctx.lineWidth=G.sel===u?3:1.5;ctx.stroke();
-  ctx.fillStyle=u.col;ctx.beginPath();ctx.arc(ox+18,220,10,0,7);ctx.fill();
-  txt(u.name.slice(0,4),ox+18,240,10,u.acted&&u.side==='P'?'#7d8a91':'#fff','center',true);});
+  ctx.fillStyle=u.col;ctx.beginPath();ctx.arc(ox+chipW/2,220,10,0,7);ctx.fill();
+  txt(u.name.slice(0,4),ox+chipW/2,240,10,u.acted?'#7d8a91':'#fff','center',true);});
  // selected card
  const u=G.sel;let cy=268;
  if(u){panel(x+18,cy,w-36,150,u.side==='P'?'#17352fee':'#3a2228ee',u.side==='P'?'#58b3a6':'#c96a5a');
@@ -354,7 +357,7 @@ function drawSidebar(){
  if(G.forecast){const f=G.forecast.f,a=G.forecast.att,d=G.forecast.def;
   panel(x+18,cy,w-36,96,'#4a2c14ee','#ffb74d');
   txt('⚔ COMBAT FORECAST',x+36,cy+20,16,'#ffd166','left',true);
-  txt(a.name+' → '+d.name+':  '+f.dmg+' dmg · '+f.hit+'% hit · '+f.crit+'% crit'+
+  txt(a.name+' → '+d.name+':  '+f.dmg+' dmg (±1) · '+f.hit+'% hit · '+f.crit+'% crit'+
    (f.flank?' · flank +2':''),x+36,cy+46,16,'#fff6dd','left',true);
   txt((f.kill?'☠ This blow KILLS.  ':'Foe left at '+Math.max(0,d.hp-f.dmg)+' HP.  ')+
    (f.canCounter?'Counter: '+f.cdmg+' dmg.':'No counterattack.'),x+36,cy+70,15,'#ffe0b2');
@@ -402,7 +405,8 @@ function draw(){
  panel(12,648,COLS*T+16,60,'#101f2bee','#5a7a8a');
  txt(G.phase==='player'
   ?'Click a warden → blue tile to move → red foe to see forecast → ATTACK.  Tab cycles · E ends turn · Esc cancels.'
-  :'The husk host moves… watch who they hunt, then answer with flanks and high ground.',
+  :G.phase==='enemy'?'The husk host moves… watch who they hunt, then answer with flanks and high ground.'
+  :'Battle over — take the next mission, or retry and hold the bridge.',
   28,678,15.5,'#eaf2f7');
  if(G.bannerT>0){ctx.fillStyle='rgba(8,16,22,.55)';ctx.fillRect(12,300,COLS*T+16,110);
   txt(G.banner,12+(COLS*T+16)/2,355,52,'#ffe08a','center',true);}
@@ -441,7 +445,8 @@ cv.addEventListener('click',e=>{const[mx,my]=toGame(e);
 function press(id){
  if(id==='help'){G.help=true;return;}
  if(id==='closehelp'){G.help=false;return;}
- if(id==='next'){const hp=alive('P').map(u=>u.hp);
+ if(id==='next'){const hp=HEROES.map(([n])=>{const u=G.units.find(a=>a.name===n);
+   return u&&!u.dead?u.hp:0;});
   startMission(G.mi<2?G.mi+1:0,G.mi<2?hp:null);return;}
  if(id==='retry'){startMission(G.mi);return;}
  if(id==='end'){endTurn();return;}
@@ -462,8 +467,9 @@ addEventListener('keydown',e=>{
  else if(k==='e')endTurn();
  else if(k==='escape'){G.forecast=null;G.skillArm=false;refreshTargets();G.help=false;}
  else if(k==='tab'){e.preventDefault();
-  const rest=alive('P').filter(u=>!u.acted&&u!==G.sel);
-  if(rest.length){selectUnit(rest[0]);G.cursor={x:rest[0].x,y:rest[0].y};}}
+  const team=alive('P'),start=team.indexOf(G.sel);
+  for(let i=1;i<=team.length;i++){const u=team[(start+i)%team.length];
+   if(u&&!u.acted&&u!==G.sel){selectUnit(u);G.cursor={x:u.x,y:u.y};break;}}}
  else return;e.preventDefault();});
 /* ---------- main loop ---------- */
 let last=performance.now();
@@ -481,13 +487,13 @@ function shotScene(name){
  startMission(0);
  const[bram,lyra,noor,sella,pip]=alive('P');
  if(name==='cover'){ // round 1, mage selected: move tiles + foe in range
-  bram.x=4;bram.y=3;lyra.x=3;lyra.y=2;noor.x=4;noor.y=4;sella.x=3;sella.y=5;pip.x=5;pipsafe(pip);
+  bram.x=4;bram.y=3;lyra.x=3;lyra.y=2;noor.x=4;noor.y=4;sella.x=3;sella.y=5;pip.x=2;pipsafe(pip);
   const husk=alive('E')[0];husk.x=6;husk.y=4;
   const husk2=alive('E')[1];husk2.x=6;husk2.y=3;
   selectUnit(noor);G.cursor={x:4,y:4};
   G.log=['Noor can splash two husks with Tide Nova.','Blue = move · red = in range · flank for +2.'];}
  else if(name==='forecast'){ // archer about to shoot the brute
-  bram.x=6;bram.y=5;lyra.x=5;lyra.y=4;noor.x=4;noor.y=3;sella.x=4;sella.y=6;pip.x=7;pipsafe(pip);
+  bram.x=7;bram.y=5;lyra.x=5;lyra.y=4;noor.x=4;noor.y=3;sella.x=4;sella.y=6;pip.x=7;pipsafe(pip);
   const brute=alive('E').find(u=>u.kind==='brute');brute.x=7;brute.y=4;brute.hp=26;
   const husk=alive('E')[0];husk.x=7;husk.y=3;
   selectUnit(lyra);lyra.moved=true;G.reach=new Map();refreshTargets();
@@ -496,7 +502,7 @@ function shotScene(name){
  else if(name==='enemy'){ // enemy phase mid-swing
   bram.x=6;bram.y=3;bram.hp=27;lyra.x=4;lyra.y=2;noor.x=4;noor.y=4;sella.x=3;sella.y=5;pip.x=6;pipsafe(pip);
   G.round=3;G.phase='enemy';G.banner='ENEMY PHASE';G.bannerT=99;
-  const brute=alive('E').find(u=>u.kind==='brute');brute.x=7;brute.y=3;
+  const brute=alive('E').find(u=>u.kind==='brute');brute.x=7;brute.y=3;brute.hp=28;
   G.sel=brute;G.reach=new Map();G.targets=[];G.enemyQueue=[];G.busy=99;
   G.log=['Brute hits Bram for 9. Bram counters for 6.','Spitter is lining up on Noor — move her!'];}
  else if(name==='victory'){ // mission cleared

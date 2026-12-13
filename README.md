@@ -26,7 +26,8 @@ Enemies: husks, spitters (range 2–3), brutes, fast flanking wraiths, and the
 shellbank +2 ATK**, **tide shrine +2 DEF/+1 ATK**; tide channels and black
 rock block movement, plank bridges cross the water. Attacking a foe that
 stands beside your ally grants **flank +2**; defenders **counterattack** if
-you end inside their range. Stars reward fast, bloodless victories.
+you end inside their range. Forecast damage varies by ±1 when the blow lands
+(crits deal 1.6×). Stars reward fast, bloodless victories.
 
 ## Play
 
