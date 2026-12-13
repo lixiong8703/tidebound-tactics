@@ -1,0 +1,514 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tidebound Tactics — turn-based grid battles on the saltmarsh</title>
+<style>
+ html,body{margin:0;height:100%;background:#0b1620;overflow:hidden}
+ body{display:flex;align-items:center;justify-content:center;font-family:Georgia,serif}
+ canvas{width:min(100vw,177.78vh);height:min(100vh,56.25vw);display:block;cursor:pointer;
+  box-shadow:0 0 60px #000a}
+</style></head><body>
+<canvas id="c" width="1280" height="720" aria-label="Tidebound Tactics game board"></canvas>
+<script>
+"use strict";
+/* Tidebound Tactics — an original turn-based tactics game.
+   Command five tide-wardens on a saltmarsh grid: read the blue move tiles and
+   red attack range, use reeds and high ground, flank for bonus damage, spend
+   skills on cooldown, then end the turn and watch the husk host answer.
+   Three missions, an enemy AI, counterattacks, healing and a boss finale.
+   Mouse: click a warden, a blue tile, then a foe. Keys: arrows/WASD move the
+   cursor, Enter selects/confirms, Tab cycles wardens, E ends the turn. */
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const W=1280,H=720,COLS=11,ROWS=8,T=68,BX=20,BY=92;
+const clamp=(v,a,b)=>v<a?a:v>b?b:v,dist=(a,b)=>Math.abs(a.x-b.x)+Math.abs(a.y-b.y);
+let seed=20261213;const rnd=()=>{seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};
+const ri=(a,b)=>a+Math.floor(rnd()*(b-a+1));
+/* ---------- terrain ---------- */
+const TER={
+ '.':{name:'Salt flat',cost:1,def:0,atk:0,c1:'#7d9b6a',c2:'#6d8a5c'},
+ 'f':{name:'Reedbed',cost:2,def:2,atk:0,c1:'#4e7d55',c2:'#416e49'},
+ 'h':{name:'High shellbank',cost:2,def:1,atk:2,c1:'#b3a06e',c2:'#a08c5c'},
+ '~':{name:'Tide channel',cost:99,def:0,atk:0,c1:'#2e6f8e',c2:'#27617e'},
+ '=':{name:'Plank bridge',cost:1,def:0,atk:0,c1:'#9a7448',c2:'#87653d'},
+ 'r':{name:'Black rock',cost:99,def:0,atk:0,c1:'#5d6670',c2:'#4c545e'},
+ 's':{name:'Tide shrine',cost:1,def:2,atk:1,c1:'#c9b458',c2:'#b39f45'}};
+const MISSIONS=[
+ {name:'Mission 1 · The Drowned Causeway',goal:'Defeat the husk host (6 foes)',
+  map:['..f....f...','..f.~~..h..','.h..~~.f...','....==...r.','..f.==..f..','.r..~~....s','....~~.f...','..h....f...'],
+  foes:[['husk',8,1],['husk',9,3],['spitter',10,2],['husk',8,5],['brute',9,6],['spitter',10,5]]},
+ {name:'Mission 2 · Reedbed Ambush',goal:'Defeat the husk host (7 foes) — wraiths flank!',
+  map:['.f.f....f..','.f...rr....','..h.f....h.','f....~~....','....f~~.f..','.r....==...','..f.h.==.s.','....f......'],
+  foes:[['wraith',8,0],['husk',9,2],['spitter',10,1],['brute',8,4],['wraith',9,6],['husk',10,5],['spitter',10,7]]},
+ {name:'Mission 3 · The Tide Tyrant',goal:'Slay the Tide Tyrant and its guard',
+  map:['..f..s..f..','.h..rrr..h.','....r.r....','..f.....f..','.~~..h..~~.','..~~...~~..','..f..=..f..','.....=.....'],
+  foes:[['spitter',3,1],['brute',4,3],['tyrant',5,2],['brute',6,3],['spitter',7,1],['wraith',2,4],['wraith',8,4]]}];
+const CLASSES={
+ knight:{label:'Knight',hp:36,move:4,atk:11,def:5,rmin:1,rmax:1,spd:5,crit:10,col:'#2e8f86',skill:'Shield Wall',sdesc:'+4 DEF until next round'},
+ archer:{label:'Archer',hp:23,move:4,atk:10,def:2,rmin:2,rmax:3,spd:8,crit:20,col:'#d9a441',skill:'Piercing Shot',sdesc:'Range 2–4, ignores DEF'},
+ mage:{label:'Tide Mage',hp:21,move:3,atk:13,def:1,rmin:1,rmax:2,spd:6,crit:10,col:'#7a6fd0',skill:'Tide Nova',sdesc:'Splash: foes beside target take 6'},
+ cleric:{label:'Cleric',hp:25,move:4,atk:7,def:3,rmin:1,rmax:1,spd:7,crit:5,col:'#e8e3d0',skill:'Mend',sdesc:'Heal an ally in 3 for 14'},
+ scout:{label:'Scout',hp:25,move:6,atk:9,def:2,rmin:1,rmax:1,spd:10,crit:30,col:'#58b368',skill:'Second Wind',sdesc:'Move and act again'}};
+const FOES={
+ husk:{label:'Husk',hp:20,move:4,atk:9,def:2,rmin:1,rmax:1,spd:4,crit:5,col:'#b0563a'},
+ spitter:{label:'Spitter',hp:16,move:3,atk:9,def:1,rmin:2,rmax:3,spd:6,crit:10,col:'#8a9a3b'},
+ brute:{label:'Brute',hp:34,move:3,atk:13,def:4,rmin:1,rmax:1,spd:3,crit:10,col:'#8e3b4f'},
+ wraith:{label:'Wraith',hp:18,move:6,atk:10,def:1,rmin:1,rmax:1,spd:9,crit:25,col:'#6b5b95'},
+ tyrant:{label:'Tide Tyrant',hp:58,move:3,atk:15,def:5,rmin:1,rmax:2,spd:5,crit:15,col:'#3b2d5c'}};
+const HEROES=[['Bram','knight',1,3],['Lyra','archer',0,2],['Noor','mage',0,4],['Sella','cleric',1,5],['Pip','scout',2,6]];
+let G=null,uid=1;
+function mkUnit(name,kind,side,x,y){
+ const b=side==='P'?CLASSES[kind]:FOES[kind];
+ return{id:uid++,name,kind,side,x,y,px:x,py:y,hp:b.hp,maxhp:b.hp,move:b.move,atk:b.atk,
+  def:b.def,rmin:b.rmin,rmax:b.rmax,spd:b.spd,crit:b.crit,col:b.col,acted:false,moved:false,
+  cd:0,guard:0,flash:0,dead:false,bob:rnd()*6};}
+function startMission(mi,keepHp){
+ const m=MISSIONS[mi];seed=20261213+mi*977;
+ const heroes=HEROES.map(([n,k,x,y])=>mkUnit(n,k,'P',x,y));
+ if(keepHp)heroes.forEach((u,i)=>{u.hp=clamp(keepHp[i]||u.maxhp,8,u.maxhp);});
+ G={mi,map:m.map,round:1,phase:'player',units:[...heroes,...m.foes.map(([k,x,y])=>mkUnit(FOES[k].label,k,'E',x,y))],
+  sel:null,reach:new Map(),targets:[],forecast:null,skillArm:false,cursor:{x:1,y:3},
+  log:['The tide is out. The causeway is ours to hold.','Click a warden — blue tiles are its move.'],
+  parts:[],floats:[],shake:0,over:null,enemyQueue:[],busy:0,banner:'',bannerT:0,hover:null,time:0};
+ selectUnit(heroes[1]);}
+const at=(x,y)=>G.units.find(u=>!u.dead&&u.x===x&&u.y===y);
+const ter=(x,y)=>TER[G.map[y][x]];
+const alive=s=>G.units.filter(u=>!u.dead&&u.side===s);
+/* ---------- movement & combat maths ---------- */
+function reach(u){
+ const seen=new Map([[u.x+','+u.y,0]]),q=[[u.x,u.y,0]];
+ while(q.length){const[x,y,c]=q.shift();
+  for(const[dx,dy]of[[1,0],[-1,0],[0,1],[0,-1]]){const nx=x+dx,ny=y+dy;
+   if(nx<0||ny<0||nx>=COLS||ny>=ROWS)continue;
+   const t=ter(nx,ny);if(t.cost>50)continue;
+   const occ=at(nx,ny);if(occ&&occ.side!==u.side)continue;
+   const nc=c+t.cost;if(nc>u.move)continue;
+   const k=nx+','+ny;if(seen.has(k)&&seen.get(k)<=nc)continue;
+   seen.set(k,nc);q.push([nx,ny,nc]);}}
+ for(const k of[...seen.keys()]){const[x,y]=k.split(',').map(Number);
+  const occ=at(x,y);if(occ&&occ!==u)seen.delete(k);}
+ return seen;}
+function flankBonus(att,def){return G.units.some(u=>!u.dead&&u!==att&&u.side===att.side&&dist(u,def)===1)?2:0;}
+function forecast(att,def,opts={}){
+ const tA=ter(att.x,att.y),tD=ter(def.x,def.y);
+ const defv=opts.pierce?0:def.def+def.guard+tD.def;
+ const dmg=Math.max(1,att.atk+tA.atk+flankBonus(att,def)-defv+ (opts.bonus||0));
+ const hit=clamp(92-(tD.def*6)+(tA.atk*3),55,100);
+ const canCounter=!def.dead&&dist(att,def)>=def.rmin&&dist(att,def)<=def.rmax;
+ const cdmg=canCounter?Math.max(1,def.atk+ter(def.x,def.y).atk-att.def-att.guard-tA.def):0;
+ return{dmg,hit,crit:att.crit,flank:flankBonus(att,def),cdmg,canCounter,kill:dmg>=def.hp};}
+function burst(x,y,col,n=16){for(let i=0;i<n;i++)G.parts.push({x:BX+x*T+T/2,y:BY+y*T+T/2,
+ vx:(rnd()-.5)*260,vy:-rnd()*220-40,life:.7+rnd()*.5,col,r:2+rnd()*3});}
+function floatText(x,y,txt,col){G.floats.push({x:BX+x*T+T/2,y:BY+y*T+8,txt,col,t:0});}
+function hurt(u,dmg,src){
+ u.hp-=dmg;u.flash=1;burst(u.x,u.y,src==='heal'?'#9fe8a8':'#ffd166',dmg>10?24:14);
+ floatText(u.x,u.y,(src==='heal'?'+':'−')+Math.abs(dmg),src==='heal'?'#9fe8a8':'#ffe08a');
+ if(u.hp<=0){u.hp=0;u.dead=true;burst(u.x,u.y,u.col,34);
+  G.log.unshift(u.name+' falls into the marsh.');}
+ checkEnd();}
+function strike(att,def,opts={}){
+ const f=forecast(att,def,opts);
+ if(rnd()*100>f.hit){floatText(def.x,def.y,'MISS','#cfd8dc');G.log.unshift(att.name+' misses '+def.name+'.');sfx('miss');return;}
+ let dmg=f.dmg+ri(-1,2);const crit=rnd()*100<f.crit;if(crit)dmg=Math.round(dmg*1.6);
+ hurt(def,dmg);G.shake=crit?7:3;sfx(crit?'crit':'hit');
+ G.log.unshift(att.name+' hits '+def.name+' for '+dmg+(crit?' CRIT!':'')+(f.flank?' (flank +2)':'')+'.');
+ if(opts.splash)for(const u of alive('E'))if(u!==def&&dist(u,def)===1)hurt(u,6);
+ if(!def.dead&&f.canCounter&&!opts.noCounter){
+  const cd=Math.max(1,f.cdmg+ri(-1,1));hurt(att,cd);
+  G.log.unshift(def.name+' counters for '+cd+'.');}}
+function checkEnd(){
+ if(G.over)return;
+ if(!alive('E').length){G.over='victory';G.phase='over';sfx('win');
+  G.log.unshift('The marsh is quiet. Victory!');}
+ else if(!alive('P').length){G.over='defeat';G.phase='over';sfx('lose');}}
+/* ---------- player flow ---------- */
+function selectUnit(u){
+ G.sel=u;G.forecast=null;G.skillArm=false;
+ G.reach=u&&!u.acted&&!u.moved?reach(u):new Map();
+ refreshTargets();}
+function refreshTargets(){
+ G.targets=[];const u=G.sel;if(!u||u.acted)return;
+ if(G.skillArm&&u.kind==='cleric'){G.targets=alive('P').filter(a=>a!==u&&dist(u,a)<=3&&a.hp<a.maxhp);return;}
+ G.targets=alive('E').filter(e=>{const d=dist(u,e);
+  const rmax=G.skillArm&&u.kind==='archer'?4:u.rmax;
+  const rmin=G.skillArm&&u.kind==='archer'?2:u.rmin;return d>=rmin&&d<=rmax;});}
+function finishAction(u){u.acted=true;u.moved=true;G.forecast=null;G.skillArm=false;
+ G.reach=new Map();G.targets=[];if(u.cd>0)u.cd--;
+ const next=alive('P').find(a=>!a.acted);G.sel=next||null;
+ if(next)selectUnit(next);checkEnd();}
+function useSkill(u,target){
+ if(u.kind==='knight'){u.guard=4;floatText(u.x,u.y,'SHIELD WALL','#9fd8e8');sfx('buff');}
+ else if(u.kind==='scout'){u.acted=false;u.moved=false;u.cd=3;floatText(u.x,u.y,'SECOND WIND','#9fe8a8');
+  G.log.unshift('Pip darts off again — another move!');selectUnit(u);sfx('buff');return;}
+ else if(u.kind==='cleric'&&target){hurt(target,-14,'heal');G.log.unshift('Sella mends '+target.name+' for 14.');sfx('heal');}
+ else if(target){strike(u,target,{pierce:u.kind==='archer',splash:u.kind==='mage'});}
+ u.cd=3;finishAction(u);}
+function clickTile(x,y){
+ if(G.phase!=='player'||G.over||G.busy>0)return;
+ G.cursor={x,y};const occ=at(x,y),u=G.sel;
+ if(u&&G.forecast&&occ===G.forecast.def){ // confirm attack
+   const t=G.forecast.def,arm=G.skillArm;
+   if(arm&&(u.kind==='archer'||u.kind==='mage'))useSkill(u,t);
+   else{strike(u,t);finishAction(u);}return;}
+ if(occ&&occ.side==='P'&&!occ.acted){selectUnit(occ);sfx('sel');return;}
+ if(u&&occ&&G.targets.includes(occ)){
+   if(G.skillArm&&u.kind==='cleric'){useSkill(u,occ);return;}
+   G.forecast={att:u,def:occ,f:forecast(u,occ,{pierce:G.skillArm&&u.kind==='archer'})};sfx('sel');return;}
+ if(u&&!u.moved&&G.reach.has(x+','+y)){u.x=x;u.y=y;u.moved=true;G.reach=new Map();
+   burst(x,y,'#bfe3ff',8);sfx('move');refreshTargets();
+   G.log.unshift(u.name+' moves to '+ter(x,y).name.toLowerCase()+
+     (ter(x,y).def?' (+'+ter(x,y).def+' DEF)':'')+(ter(x,y).atk?' (+'+ter(x,y).atk+' ATK)':'')+'.');
+   if(!G.targets.length&&u.cd>0){/* may still wait via button */}return;}
+ if(occ&&occ.side==='P'){G.sel=occ;G.reach=new Map();G.targets=[];G.forecast=null;}}
+function endTurn(){
+ if(G.phase!=='player'||G.over)return;
+ G.phase='enemy';G.sel=null;G.reach=new Map();G.targets=[];G.forecast=null;
+ G.banner='ENEMY PHASE';G.bannerT=1.1;G.enemyQueue=alive('E').slice();G.busy=.55;
+ G.log.unshift('— Enemy phase, round '+G.round+' —');sfx('turn');}
+function enemyStep(){
+ const e=G.enemyQueue.shift();if(!e||e.dead)return;
+ G.sel=e;
+ const foes=alive('P');if(!foes.length)return;
+ let target=foes.slice().sort((a,b)=>(dist(e,a)+a.hp/40)-(dist(e,b)+b.hp/40))[0];
+ const inRange=u=>dist(e,u)>=e.rmin&&dist(e,u)<=e.rmax;
+ if(!inRange(target)){
+  const r=reach(e);let best=null,bs=1e9;
+  for(const k of r.keys()){const[x,y]=k.split(',').map(Number);
+   const d=Math.abs(x-target.x)+Math.abs(y-target.y);
+   const score=d*10-ter(x,y).def*3-ter(x,y).atk*2;
+   if(score<bs){bs=score;best=[x,y];}}
+  if(best){e.x=best[0];e.y=best[1];burst(e.x,e.y,'#e8b4a0',7);sfx('move');}}
+ const cand=foes.filter(inRange).sort((a,b)=>a.hp-b.hp)[0];
+ if(cand){strike(e,cand);}
+ e.acted=true;G.busy=.62;checkEnd();}
+function newRound(){
+ G.round++;G.phase='player';G.banner='ROUND '+G.round+' — YOUR MOVE';G.bannerT=1.1;
+ for(const u of G.units){u.acted=false;u.moved=false;if(u.side==='P')u.guard=0;}
+ const first=alive('P')[0];if(first)selectUnit(first);
+ G.log.unshift('Round '+G.round+'. The tide turns.');sfx('turn');}
+/* ---------- sound (synthesised, no files) ---------- */
+let AC=null;function sfx(k){try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();
+ const t=AC.currentTime,o=AC.createOscillator(),g=AC.createGain();o.connect(g);g.connect(AC.destination);
+ const f={sel:660,move:330,hit:140,crit:90,miss:520,heal:880,buff:740,turn:440,win:784,lose:196}[k]||440;
+ o.type=k==='hit'||k==='crit'?'sawtooth':'sine';o.frequency.setValueAtTime(f,t);
+ o.frequency.exponentialRampToValueAtTime(Math.max(60,f*.6),t+.16);
+ g.gain.setValueAtTime(.12,t);g.gain.exponentialRampToValueAtTime(.001,t+.2);o.start(t);o.stop(t+.22);}catch(e){}}
+/* ---------- drawing ---------- */
+function rr(x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r);}
+function panel(x,y,w,h,fill='#14232fee',line='#c9a959'){rr(x,y,w,h,12);ctx.fillStyle=fill;ctx.fill();
+ ctx.strokeStyle=line;ctx.lineWidth=2;ctx.stroke();}
+function txt(s,x,y,size=16,col='#f3ead2',align='left',bold=false){ctx.font=(bold?'bold ':'')+size+'px Georgia,serif';
+ ctx.fillStyle=col;ctx.textAlign=align;ctx.textBaseline='middle';ctx.fillText(s,x,y);}
+function tileXY(x,y){return[BX+x*T,BY+y*T];}
+function drawTerrain(){
+ for(let y=0;y<ROWS;y++)for(let x=0;x<COLS;x++){
+  const[px,py]=tileXY(x,y),ch=G.map[y][x],t=TER[ch];
+  const g=ctx.createLinearGradient(px,py,px,py+T);g.addColorStop(0,t.c1);g.addColorStop(1,t.c2);
+  ctx.fillStyle=g;ctx.fillRect(px,py,T,T);
+  ctx.strokeStyle='#00000033';ctx.lineWidth=1;ctx.strokeRect(px+.5,py+.5,T-1,T-1);
+  const hsh=(x*37+y*91)%7;
+  if(ch==='~'){ctx.strokeStyle='#bfe6f5aa';ctx.lineWidth=2;
+   for(let i=0;i<3;i++){ctx.beginPath();const wy=py+16+i*18+((G.time*14+hsh*5)%6);
+    ctx.moveTo(px+8,wy);ctx.quadraticCurveTo(px+T/2,wy-6,px+T-8,wy);ctx.stroke();}}
+  else if(ch==='f'){ctx.strokeStyle='#2f5d3a';ctx.lineWidth=3;
+   for(let i=0;i<7;i++){const rx=px+10+((i*23+hsh*7)%48);
+    ctx.beginPath();ctx.moveTo(rx,py+T-8);ctx.quadraticCurveTo(rx+4,py+30,rx+((i%3)-1)*7,py+12+(i%3)*6);ctx.stroke();
+    ctx.fillStyle='#c9b458';ctx.beginPath();ctx.ellipse(rx+((i%3)-1)*7,py+12+(i%3)*6,3,6,0,0,7);ctx.fill();}}
+  else if(ch==='h'){ctx.fillStyle='#d8c690';for(let i=0;i<5;i++){ctx.beginPath();
+    ctx.ellipse(px+14+((i*29+hsh*3)%42),py+16+((i*17)%36),7,4,.4,0,7);ctx.fill();}
+   txt('▲ ATK+2',px+T/2,py+T-11,11,'#5c4d22','center',true);}
+  else if(ch==='='){ctx.fillStyle='#7c5a34';for(let i=0;i<4;i++)ctx.fillRect(px+4,py+6+i*16,T-8,11);
+   ctx.fillStyle='#5e4426';ctx.fillRect(px+8,py,5,T);ctx.fillRect(px+T-13,py,5,T);}
+  else if(ch==='r'){ctx.fillStyle='#78828c';ctx.beginPath();
+   ctx.moveTo(px+10,py+T-10);ctx.lineTo(px+24,py+18);ctx.lineTo(px+44,py+10);
+   ctx.lineTo(px+T-10,py+T-12);ctx.closePath();ctx.fill();
+   ctx.fillStyle='#98a2ab';ctx.beginPath();ctx.moveTo(px+24,py+18);ctx.lineTo(px+44,py+10);
+   ctx.lineTo(px+40,py+34);ctx.lineTo(px+26,py+38);ctx.closePath();ctx.fill();}
+  else if(ch==='s'){const pu=.6+.4*Math.sin(G.time*3);
+   ctx.fillStyle='rgba(255,214,90,'+(.35*pu)+')';ctx.beginPath();
+   ctx.arc(px+T/2,py+T/2,26,0,7);ctx.fill();
+   ctx.fillStyle='#8a7433';ctx.fillRect(px+26,py+18,16,34);
+   ctx.fillStyle='#ffe08a';ctx.beginPath();ctx.arc(px+T/2,py+16,9,0,7);ctx.fill();
+   txt('SHRINE +DEF',px+T/2,py+T-10,10,'#5c4d22','center',true);}
+  else{ctx.fillStyle='#ffffff18';ctx.beginPath();
+   ctx.ellipse(px+16+hsh*6,py+18+(hsh%3)*14,9,4,0,0,7);ctx.fill();
+   ctx.strokeStyle='#5d7f4e';ctx.lineWidth=2;
+   for(let i=0;i<4;i++){const gx=px+12+((i*19+hsh*11)%44),gy=py+44+((i*13+hsh)%16);
+    ctx.beginPath();ctx.moveTo(gx,gy);ctx.lineTo(gx-3,gy-9);
+    ctx.moveTo(gx+4,gy);ctx.lineTo(gx+7,gy-10);ctx.stroke();}
+   if(hsh===3){ctx.fillStyle='#e8d98a';ctx.beginPath();
+    ctx.arc(px+50,py+16,3,0,7);ctx.arc(px+18,py+52,2.5,0,7);ctx.fill();}}}}
+function drawRanges(){
+ for(const k of G.reach.keys()){const[x,y]=k.split(',').map(Number);const[px,py]=tileXY(x,y);
+  ctx.fillStyle='rgba(64,156,255,.42)';ctx.fillRect(px+2,py+2,T-4,T-4);
+  ctx.strokeStyle='#bfe0ff';ctx.lineWidth=2;ctx.strokeRect(px+3,py+3,T-6,T-6);
+  ctx.fillStyle='#eaf6ff';ctx.beginPath();ctx.arc(px+T/2,py+T/2,4,0,7);ctx.fill();}
+ const u=G.sel;
+ if(u&&u.side==='P'&&!u.acted){ // red attack-range ring around reachable area edge
+  for(const e of G.targets){const[px,py]=tileXY(e.x,e.y);
+   ctx.fillStyle='rgba(255,70,60,.30)';ctx.fillRect(px+2,py+2,T-4,T-4);
+   ctx.strokeStyle='#ff6b5e';ctx.lineWidth=3;ctx.strokeRect(px+4,py+4,T-8,T-8);
+   txt('⚔',px+T-13,py+14,17,'#fff','center',true);}}
+ const[cx,cy]=tileXY(G.cursor.x,G.cursor.y);
+ ctx.strokeStyle='#ffe08a';ctx.lineWidth=3;ctx.setLineDash([8,5]);
+ ctx.strokeRect(cx+2,cy+2,T-4,T-4);ctx.setLineDash([]);}
+function drawUnit(u){
+ const[px,py]=tileXY(u.x,u.y),cx=px+T/2,cy=py+T/2+3+Math.sin(G.time*2.4+u.bob)*1.6;
+ ctx.fillStyle='#00000055';ctx.beginPath();ctx.ellipse(cx,py+T-9,20,6,0,0,7);ctx.fill();
+ if(G.sel===u){ctx.strokeStyle=u.side==='P'?'#ffe08a':'#ff8a7a';ctx.lineWidth=4;
+  ctx.beginPath();ctx.arc(cx,cy+4,27+Math.sin(G.time*5)*2,0,7);ctx.stroke();}
+ const dim=u.acted&&u.side==='P';ctx.globalAlpha=dim?.55:1;
+ const body=u.flash>0?'#ffffff':u.col;
+ // cloak / body
+ ctx.fillStyle=body;ctx.beginPath();
+ ctx.moveTo(cx-17,cy+22);ctx.quadraticCurveTo(cx-19,cy-6,cx-9,cy-14);
+ ctx.lineTo(cx+9,cy-14);ctx.quadraticCurveTo(cx+19,cy-6,cx+17,cy+22);
+ ctx.quadraticCurveTo(cx,cy+27,cx-17,cy+22);ctx.fill();
+ ctx.strokeStyle='#00000066';ctx.lineWidth=2;ctx.stroke();
+ // belt + emblem
+ ctx.fillStyle=u.side==='P'?'#f3d27a':'#2b2135';ctx.fillRect(cx-13,cy+7,26,6);
+ ctx.fillStyle='#fff8';ctx.beginPath();ctx.arc(cx,cy-2,5,0,7);ctx.fill();
+ // head
+ ctx.fillStyle=u.flash>0?'#fff':(u.side==='P'?'#f2c99a':'#c9b8a8');
+ ctx.beginPath();ctx.arc(cx,cy-23,11,0,7);ctx.fill();ctx.stroke();
+ // headgear / weapon by kind
+ ctx.strokeStyle='#3a2c1c';ctx.fillStyle='#3a2c1c';ctx.lineWidth=3;
+ if(u.kind==='knight'||u.kind==='brute'){ctx.fillStyle='#c8d2da';
+  ctx.beginPath();ctx.arc(cx,cy-25,12,Math.PI,0);ctx.fill();ctx.fillRect(cx-12,cy-26,24,4);
+  ctx.strokeStyle='#e8eef2';ctx.lineWidth=4;ctx.beginPath();
+  ctx.moveTo(cx+15,cy+14);ctx.lineTo(cx+27,cy-18);ctx.stroke();
+  ctx.fillStyle='#7a4a2a';ctx.fillRect(cx-26,cy-8,13,24);}
+ else if(u.kind==='archer'||u.kind==='spitter'){ctx.strokeStyle='#7a4a2a';ctx.lineWidth=4;
+  ctx.beginPath();ctx.arc(cx+18,cy-2,17,-1.2,1.2);ctx.stroke();
+  ctx.strokeStyle='#eee';ctx.lineWidth=1.5;ctx.beginPath();
+  ctx.moveTo(cx+18+Math.cos(-1.2)*17,cy-2+Math.sin(-1.2)*17);
+  ctx.lineTo(cx+18+Math.cos(1.2)*17,cy-2+Math.sin(1.2)*17);ctx.stroke();
+  ctx.fillStyle='#5d7a3a';ctx.beginPath();ctx.moveTo(cx-13,cy-27);ctx.lineTo(cx,cy-42);ctx.lineTo(cx+13,cy-27);ctx.fill();}
+ else if(u.kind==='mage'||u.kind==='tyrant'){ctx.strokeStyle='#5e4426';ctx.lineWidth=4;
+  ctx.beginPath();ctx.moveTo(cx+16,cy+20);ctx.lineTo(cx+20,cy-26);ctx.stroke();
+  ctx.fillStyle=u.kind==='tyrant'?'#b48cff':'#7ad7f0';ctx.beginPath();
+  ctx.arc(cx+21,cy-31,8+Math.sin(G.time*4)*1.5,0,7);ctx.fill();
+  ctx.fillStyle=body;ctx.beginPath();ctx.moveTo(cx-15,cy-28);ctx.lineTo(cx+2,cy-50);ctx.lineTo(cx+15,cy-28);ctx.fill();}
+ else if(u.kind==='cleric'){ctx.strokeStyle='#c9a959';ctx.lineWidth=4;
+  ctx.beginPath();ctx.moveTo(cx+17,cy+18);ctx.lineTo(cx+17,cy-24);
+  ctx.moveTo(cx+9,cy-14);ctx.lineTo(cx+25,cy-14);ctx.stroke();
+  ctx.strokeStyle='#ffe08a';ctx.beginPath();ctx.arc(cx,cy-38,8,0,7);ctx.stroke();}
+ else{ctx.strokeStyle='#dfe7ec';ctx.lineWidth=3.5;ctx.beginPath();
+  ctx.moveTo(cx+14,cy+12);ctx.lineTo(cx+28,cy-6);ctx.stroke();
+  ctx.fillStyle=body;ctx.beginPath();ctx.arc(cx,cy-27,12,Math.PI*.95,Math.PI*2.05);ctx.fill();}
+ // eyes
+ ctx.fillStyle='#222';ctx.beginPath();ctx.arc(cx-4,cy-23,1.8,0,7);ctx.arc(cx+4,cy-23,1.8,0,7);ctx.fill();
+ ctx.globalAlpha=1;
+ // name + HP
+ txt(u.name,cx,py+9,12,u.side==='P'?'#eaf6ff':'#ffd9d0','center',true);
+ ctx.fillStyle='#10181f';rr(px+8,py+T-13,T-16,9,4);ctx.fill();
+ const frac=u.hp/u.maxhp;
+ ctx.fillStyle=frac>.5?'#58d977':frac>.25?'#f2c14e':'#ef5350';
+ if(frac>0){rr(px+9,py+T-12,(T-18)*frac,7,3);ctx.fill();}
+ txt(u.hp+'',cx,py+T-8,10,'#fff','center',true);
+ if(u.guard>0)txt('🛡',px+13,py+15,14,'#fff','center');
+ if(u.cd>0&&u.side==='P')txt('✦'+u.cd,px+T-14,py+T-20,11,'#ffe08a','center',true);}
+const BTNS=[];
+function button(id,x,y,w,h,label,sub,enabled=true,hot=false){
+ BTNS.push({id,x,y,w,h,enabled});
+ rr(x,y,w,h,10);ctx.fillStyle=!enabled?'#26313a':hot?'#8a6a1f':'#1e3a4a';ctx.fill();
+ ctx.strokeStyle=hot?'#ffe08a':'#7fa3b5';ctx.lineWidth=2;ctx.stroke();
+ txt(label,x+w/2,y+(sub?h/2-9:h/2),17,enabled?'#fff6dd':'#8a97a0','center',true);
+ if(sub)txt(sub,x+w/2,y+h/2+13,12,'#cfe0ea','center');}
+function drawSidebar(){
+ const x=784,w=476;panel(x,92,w,544);
+ const m=MISSIONS[G.mi];
+ txt(m.name,x+18,118,19,'#ffe08a','left',true);
+ txt(m.goal,x+18,144,14,'#bcd2de');
+ txt('Wardens '+alive('P').length+'/5    Foes '+alive('E').length,x+18,166,14,'#bcd2de');
+ txt('Round '+G.round,x+w-18,118,19,'#fff6dd','right',true);
+ txt(G.phase==='player'?'YOUR MOVE':G.phase==='enemy'?'ENEMY PHASE':'BATTLE OVER',
+  x+w-18,144,15,G.phase==='player'?'#9fe8a8':'#ffab9a','right',true);
+ // turn order
+ txt('TURN ORDER',x+18,192,13,'#c9a959','left',true);
+ const order=G.units.filter(u=>!u.dead).slice().sort((a,b)=>b.spd-a.spd||a.id-b.id);
+ order.forEach((u,i)=>{const ox=x+18+i*40;
+  rr(ox,204,36,44,8);ctx.fillStyle=u.side==='P'?'#173f3a':'#47262b';ctx.fill();
+  ctx.strokeStyle=G.sel===u?'#ffe08a':'#5a6b75';ctx.lineWidth=G.sel===u?3:1.5;ctx.stroke();
+  ctx.fillStyle=u.col;ctx.beginPath();ctx.arc(ox+18,220,10,0,7);ctx.fill();
+  txt(u.name.slice(0,4),ox+18,240,10,u.acted&&u.side==='P'?'#7d8a91':'#fff','center',true);});
+ // selected card
+ const u=G.sel;let cy=268;
+ if(u){panel(x+18,cy,w-36,150,u.side==='P'?'#17352fee':'#3a2228ee',u.side==='P'?'#58b3a6':'#c96a5a');
+  const cls=u.side==='P'?CLASSES[u.kind].label:FOES[u.kind].label;
+  txt(u.name+' · '+cls,x+36,cy+24,21,'#fff6dd','left',true);
+  txt('HP '+u.hp+'/'+u.maxhp,x+w-36,cy+24,17,'#9fe8a8','right',true);
+  ctx.fillStyle='#10181f';rr(x+36,cy+40,w-72,12,6);ctx.fill();
+  ctx.fillStyle='#58d977';rr(x+37,cy+41,(w-74)*u.hp/u.maxhp,10,5);ctx.fill();
+  const rng=u.rmin===u.rmax?u.rmin:u.rmin+'–'+u.rmax;
+  txt('MOVE '+u.move+'    RANGE '+rng+'    ATK '+u.atk+'    DEF '+(u.def+u.guard)+'    CRIT '+u.crit+'%',
+   x+36,cy+72,16,'#eaf2f7','left',true);
+  const t=ter(u.x,u.y);
+  txt('Standing on '+t.name+(t.def?' · +'+t.def+' DEF':'')+(t.atk?' · +'+t.atk+' ATK':'')+
+   ' · reeds/high ground cost 2 to enter',x+36,cy+96,14,'#bcd2de');
+  if(u.side==='P'){const c=CLASSES[u.kind];
+   txt('✦ '+c.skill+' — '+c.sdesc+(u.cd>0?'  (ready in '+u.cd+')':'  (READY)'),
+    x+36,cy+122,15,u.cd>0?'#93a5ae':'#ffe08a','left',true);}
+  else txt('Enemy — it will hunt your weakest warden. Flank it for +2 damage.',
+   x+36,cy+122,14,'#ffcfc4');}
+ cy=432;
+ if(G.forecast){const f=G.forecast.f,a=G.forecast.att,d=G.forecast.def;
+  panel(x+18,cy,w-36,96,'#4a2c14ee','#ffb74d');
+  txt('⚔ COMBAT FORECAST',x+36,cy+20,16,'#ffd166','left',true);
+  txt(a.name+' → '+d.name+':  '+f.dmg+' dmg · '+f.hit+'% hit · '+f.crit+'% crit'+
+   (f.flank?' · flank +2':''),x+36,cy+46,16,'#fff6dd','left',true);
+  txt((f.kill?'☠ This blow KILLS.  ':'Foe left at '+Math.max(0,d.hp-f.dmg)+' HP.  ')+
+   (f.canCounter?'Counter: '+f.cdmg+' dmg.':'No counterattack.'),x+36,cy+70,15,'#ffe0b2');
+  button('attack',x+w-176,cy+58,140,32,'ATTACK ⏎','',true,true);}
+ // action buttons
+ const by=540,bw=(w-36-16)/3;
+ const canAct=u&&u.side==='P'&&G.phase==='player'&&!u.acted;
+ button('skill',x+18,by,bw,52,'✦ SKILL',u&&u.side==='P'?CLASSES[u.kind].skill:'—',
+  !!(canAct&&u.cd===0),G.skillArm);
+ button('wait',x+26+bw,by,bw,52,'WAIT','end this unit',!!canAct);
+ button('end',x+34+bw*2,by,bw,52,'END TURN ▸','key E',G.phase==='player'&&!G.over,true);
+ // log
+ txt('BATTLE LOG',x+18,606,12,'#c9a959','left',true);
+ G.log.slice(0,1).forEach(s=>{let t=s;while(ctx.measureText(t).width>w-50&&t.length>10)t=t.slice(0,-2);
+  txt('• '+t,x+18,623,13.5,'#d7e4ea');});}
+function draw(){
+ BTNS.length=0;
+ const g=ctx.createLinearGradient(0,0,0,H);
+ g.addColorStop(0,'#16303f');g.addColorStop(.55,'#10222e');g.addColorStop(1,'#0b1620');
+ ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+ // distant lighthouse + moon
+ ctx.fillStyle='#f5e6b8';ctx.beginPath();ctx.arc(1218,44,24,0,7);ctx.fill();
+ ctx.fillStyle='#16303f';ctx.beginPath();ctx.arc(1206,38,21,0,7);ctx.fill();
+ ctx.save();if(G.shake>0)ctx.translate((rnd()-.5)*G.shake,(rnd()-.5)*G.shake);
+ panel(12,84,COLS*T+16,ROWS*T+16,'#0e1c26ee','#c9a959');
+ drawTerrain();drawRanges();
+ G.units.filter(u=>!u.dead).sort((a,b)=>a.y-b.y).forEach(drawUnit);
+ // particles + floats
+ for(const p of G.parts){ctx.globalAlpha=clamp(p.life,0,1);ctx.fillStyle=p.col;
+  ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,7);ctx.fill();}
+ ctx.globalAlpha=1;
+ for(const f of G.floats)txt(f.txt,f.x,f.y-f.t*44,22,f.col,'center',true);
+ ctx.restore();
+ // top bar
+ panel(12,10,1256,64,'#101f2bee','#c9a959');
+ txt('⚜ TIDEBOUND TACTICS',28,32,27,'#ffe08a','left',true);
+ txt('turn-based grid battles · blue = move · red = attack range · flank +2 · reeds & high ground defend',
+  28,58,14.5,'#bcd2de');
+ txt('Mission '+(G.mi+1)+'/3',1030,32,19,'#fff6dd','center',true);
+ txt('Round '+G.round+' · '+(G.phase==='player'?'YOUR MOVE':G.phase==='enemy'?'ENEMY PHASE':'BATTLE OVER'),1030,58,15,
+  G.phase==='player'?'#9fe8a8':'#ffab9a','center',true);
+ button('help',1130,20,118,44,'? HELP','',true);
+ drawSidebar();
+ // bottom hint bar
+ panel(12,648,COLS*T+16,60,'#101f2bee','#5a7a8a');
+ txt(G.phase==='player'
+  ?'Click a warden → blue tile to move → red foe to see forecast → ATTACK.  Tab cycles · E ends turn · Esc cancels.'
+  :'The husk host moves… watch who they hunt, then answer with flanks and high ground.',
+  28,678,15.5,'#eaf2f7');
+ if(G.bannerT>0){ctx.fillStyle='rgba(8,16,22,.55)';ctx.fillRect(12,300,COLS*T+16,110);
+  txt(G.banner,12+(COLS*T+16)/2,355,52,'#ffe08a','center',true);}
+ if(G.over){ctx.fillStyle='rgba(6,12,18,.62)';ctx.fillRect(0,0,W,H);
+  panel(340,190,600,330,'#14232ff5','#ffe08a');
+  if(G.over==='victory'){const stars=G.round<=6&&alive('P').length>=4?3:G.round<=9?2:1;
+   txt('★'.repeat(stars)+'☆'.repeat(3-stars),W/2,245,54,'#ffd166','center',true);
+   txt('VICTORY!',W/2,305,56,'#ffe08a','center',true);
+   txt(MISSIONS[G.mi].name+' cleared in '+G.round+' rounds · '+alive('P').length+'/5 wardens standing',
+    W/2,350,18,'#eaf2f7','center');
+   txt('The tide shrine burns bright again. The marsh remembers.',W/2,382,16,'#bcd2de','center');
+   button('next',490,420,300,58,G.mi<2?'NEXT MISSION ▸':'PLAY AGAIN','',true,true);}
+  else{txt('THE TIDE TAKES ALL',W/2,290,48,'#ffab9a','center',true);
+   txt('Your wardens fell in round '+G.round+'. Use reeds, high ground and flanks —',W/2,345,17,'#eaf2f7','center');
+   txt('and let Bram hold the bridge while Lyra shoots over him.',W/2,372,17,'#bcd2de','center');
+   button('retry',490,420,300,58,'RETRY MISSION','',true,true);}}
+ if(G.help){ctx.fillStyle='rgba(6,12,18,.72)';ctx.fillRect(0,0,W,H);
+  panel(290,110,700,500,'#14232ff5','#ffe08a');
+  txt('HOW TO COMMAND',W/2,150,34,'#ffe08a','center',true);
+  const lines=['1. Click a warden. Blue tiles = where it can move (reeds &','   high ground cost 2). Red foes = inside its attack range.',
+   '2. Move, then click a red foe: the forecast shows damage,','   hit %, crit and the counterattack. Click ATTACK to strike.',
+   '3. Terrain: reedbed +2 DEF · high shellbank +2 ATK +1 DEF ·','   shrine +2 DEF +1 ATK. Water and rock block movement.',
+   '4. Flanking: attacking a foe beside your ally deals +2.','   Defenders counter if you stand inside their range.',
+   '5. Each warden has a skill (✦, 3-round cooldown): Shield Wall,','   Piercing Shot, Tide Nova splash, Mend heal, Second Wind.',
+   '6. END TURN (E) hands over to the enemy AI. Clear all three','   missions; stars reward speed and keeping wardens alive.',
+   'Keys: arrows/WASD cursor · Enter select/confirm · Tab next','warden · E end turn · Esc cancel forecast.'];
+  lines.forEach((s,i)=>txt(s,350,196+i*27,17,'#eaf2f7'));
+  button('closehelp',540,540,200,48,'CLOSE','',true,true);}}
+/* ---------- input ---------- */
+function toGame(e){const r=cv.getBoundingClientRect();
+ return[(e.clientX-r.left)*W/r.width,(e.clientY-r.top)*H/r.height];}
+cv.addEventListener('click',e=>{const[mx,my]=toGame(e);
+ for(const b of BTNS)if(b.enabled&&mx>=b.x&&mx<=b.x+b.w&&my>=b.y&&my<=b.y+b.h){press(b.id);return;}
+ const x=Math.floor((mx-BX)/T),y=Math.floor((my-BY)/T);
+ if(x>=0&&y>=0&&x<COLS&&y<ROWS)clickTile(x,y);});
+function press(id){
+ if(id==='help'){G.help=true;return;}
+ if(id==='closehelp'){G.help=false;return;}
+ if(id==='next'){const hp=alive('P').map(u=>u.hp);
+  startMission(G.mi<2?G.mi+1:0,G.mi<2?hp:null);return;}
+ if(id==='retry'){startMission(G.mi);return;}
+ if(id==='end'){endTurn();return;}
+ const u=G.sel;if(!u||u.side!=='P')return;
+ if(id==='attack'&&G.forecast)clickTile(G.forecast.def.x,G.forecast.def.y);
+ if(id==='wait'&&!u.acted){G.log.unshift(u.name+' holds position.');finishAction(u);}
+ if(id==='skill'&&u.cd===0&&!u.acted){
+  if(u.kind==='knight'||u.kind==='scout')useSkill(u);
+  else{G.skillArm=!G.skillArm;G.forecast=null;refreshTargets();
+   G.log.unshift(G.skillArm?CLASSES[u.kind].skill+' armed — pick a target.':'Skill lowered.');}}}
+addEventListener('keydown',e=>{
+ const k=e.key.toLowerCase();
+ if(k==='arrowleft'||k==='a')G.cursor.x=clamp(G.cursor.x-1,0,COLS-1);
+ else if(k==='arrowright'||k==='d')G.cursor.x=clamp(G.cursor.x+1,0,COLS-1);
+ else if(k==='arrowup'||k==='w')G.cursor.y=clamp(G.cursor.y-1,0,ROWS-1);
+ else if(k==='arrowdown'||k==='s')G.cursor.y=clamp(G.cursor.y+1,0,ROWS-1);
+ else if(k==='enter'||k===' ')clickTile(G.cursor.x,G.cursor.y);
+ else if(k==='e')endTurn();
+ else if(k==='escape'){G.forecast=null;G.skillArm=false;refreshTargets();G.help=false;}
+ else if(k==='tab'){e.preventDefault();
+  const rest=alive('P').filter(u=>!u.acted&&u!==G.sel);
+  if(rest.length){selectUnit(rest[0]);G.cursor={x:rest[0].x,y:rest[0].y};}}
+ else return;e.preventDefault();});
+/* ---------- main loop ---------- */
+let last=performance.now();
+function frame(now){const dt=Math.min(.05,(now-last)/1000);last=now;G.time+=dt;
+ if(G.bannerT>0)G.bannerT-=dt; if(G.shake>0)G.shake=Math.max(0,G.shake-dt*26);
+ for(const u of G.units)if(u.flash>0)u.flash-=dt*3;
+ G.parts=G.parts.filter(p=>(p.life-=dt)>0);
+ for(const p of G.parts){p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=520*dt;}
+ G.floats=G.floats.filter(f=>(f.t+=dt)<1.25);
+ if(G.phase==='enemy'&&!G.over){G.busy-=dt;
+  if(G.busy<=0){if(G.enemyQueue.length)enemyStep();else newRound();}}
+ draw();requestAnimationFrame(frame);}
+/* ---------- screenshot scenes: real states of the same rules ---------- */
+function shotScene(name){
+ startMission(0);
+ const[bram,lyra,noor,sella,pip]=alive('P');
+ if(name==='cover'){ // round 1, mage selected: move tiles + foe in range
+  bram.x=4;bram.y=3;lyra.x=3;lyra.y=2;noor.x=4;noor.y=4;sella.x=3;sella.y=5;pip.x=5;pipsafe(pip);
+  const husk=alive('E')[0];husk.x=6;husk.y=4;
+  const husk2=alive('E')[1];husk2.x=6;husk2.y=3;
+  selectUnit(noor);G.cursor={x:4,y:4};
+  G.log=['Noor can splash two husks with Tide Nova.','Blue = move · red = in range · flank for +2.'];}
+ else if(name==='forecast'){ // archer about to shoot the brute
+  bram.x=6;bram.y=5;lyra.x=5;lyra.y=4;noor.x=4;noor.y=3;sella.x=4;sella.y=6;pip.x=7;pipsafe(pip);
+  const brute=alive('E').find(u=>u.kind==='brute');brute.x=7;brute.y=4;brute.hp=26;
+  const husk=alive('E')[0];husk.x=7;husk.y=3;
+  selectUnit(lyra);lyra.moved=true;G.reach=new Map();refreshTargets();
+  G.forecast={att:lyra,def:brute,f:forecast(lyra,brute)};G.cursor={x:7,y:4};
+  G.log=['Lyra shoots from the bridge — no counter at range 2.','Bram beside the brute grants flank +2.'];}
+ else if(name==='enemy'){ // enemy phase mid-swing
+  bram.x=6;bram.y=3;bram.hp=27;lyra.x=4;lyra.y=2;noor.x=4;noor.y=4;sella.x=3;sella.y=5;pip.x=6;pipsafe(pip);
+  G.round=3;G.phase='enemy';G.banner='ENEMY PHASE';G.bannerT=99;
+  const brute=alive('E').find(u=>u.kind==='brute');brute.x=7;brute.y=3;
+  G.sel=brute;G.reach=new Map();G.targets=[];G.enemyQueue=[];G.busy=99;
+  G.log=['Brute hits Bram for 9. Bram counters for 6.','Spitter is lining up on Noor — move her!'];}
+ else if(name==='victory'){ // mission cleared
+  bram.x=6;bram.y=3;lyra.x=5;lyra.y=2;noor.x=6;noor.y=4;sella.x=5;sella.y=5;pip.x=8;pipsafe(pip);
+  alive('E').forEach(u=>{u.dead=true;u.hp=0;});
+  G.round=5;G.over='victory';G.phase='over';G.sel=bram;G.reach=new Map();G.targets=[];
+  G.log=['The marsh is quiet. Victory!'];}
+}
+function pipsafe(pip){pip.y=6;}
+window.__tide={get G(){return G;},clickTile,endTurn,startMission,alive,forecast,reach};
+const shot=new URLSearchParams(location.search).get('shot');
+if(shot&&['cover','forecast','enemy','victory'].includes(shot))shotScene(shot);
+else startMission(0);
+requestAnimationFrame(frame);
+</script></body></html>
